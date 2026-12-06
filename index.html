@@ -9,9 +9,12 @@
 const OWNER='sportomax1', API='https://api.github.com', $=id=>document.getElementById(id);
 function load(k,d){try{return JSON.parse(localStorage.getItem('go:'+k))??d}catch{return d}}
 function store(k,v){try{localStorage.setItem('go:'+k,JSON.stringify(v))}catch{}}
-const CACHE_VERSION=4;
+const CACHE_VERSION=5;
 let privateRepos=[],privateRequest=0;
 let cache=load('cache',{repos:[],time:0}),prefs={fav:[],hidden:[],recent:{},overrides:{},theme:'dark',list:false,...load('prefs',{})},busy=false,errors=[];
+const seedSites=[{name:'sports',branch:'main',pages:true,updated:'',files:['index.html'],partial:true},{name:'board-game-lab',branch:'main',pages:false,updated:'',files:['index.html','collection-explorer.html'],partial:true}];
+function seedMissing(){for(const site of seedSites){if(!cache.repos.some(r=>r.name===site.name))cache.repos.push({...site})}}
+seedMissing();
 function persist(){store('prefs',prefs)}
 function el(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function button(txt,fn,cls='mini'){const e=el('button',txt,cls);e.onclick=fn;return e}
@@ -108,7 +111,31 @@ function render(){
  if(!busy)$('status').textContent=shown+' repositories · '+count+' applications'+(privateRepos.length?' · Private session active':'')+(cache.time?' · Synced '+new Date(cache.time).toLocaleString():'')+(errors.length?' · '+errors.join('; '):'');
 }
 async function api(path,token){const headers={Accept:'application/vnd.github+json'};if(token)headers.Authorization='Bearer '+token;let r=await fetch(API+path,{headers,cache:token?'no-store':'default',redirect:token?'error':'follow',credentials:'omit'});if(!r.ok){let e=new Error(r.status===403||r.status===429?'GitHub rate limit or access restriction': 'HTTP '+r.status);e.status=r.status;throw e}return r.json()}
-async function refresh(){if(busy)return;busy=true;errors=[];$('refresh').disabled=true;$('progress').hidden=false;$('progress').removeAttribute('value');$('status').textContent='Discovering repositories…';try{let all=[];for(let page=1;;page++){let batch=await api('/users/'+OWNER+'/repos?per_page=100&type=owner&page='+page);all.push(...batch);if(batch.length<100)break}all=all.filter(r=>!r.private&&!r.archived&&r.name!=='go');let old=new Map(cache.repos.map(r=>[r.name,r])),next=[],done=0;$('progress').max=all.length||1;for(let i=0;i<all.length;i+=3){await Promise.all(all.slice(i,i+3).map(async r=>{try{let prior=old.get(r.name),homepage=safeURL(r.homepage||''),pageInfo=await pagesInfo(r,prior);if(prior&&prior.pushed===r.pushed_at&&prior.branch===r.default_branch&&!prior.partial){next.push({...prior,pages:r.has_pages,homepage,pageInfo,updated:r.updated_at});return}let tree=await api('/repos/'+OWNER+'/'+encodeURIComponent(r.name)+'/git/trees/'+encodeURIComponent(r.default_branch)+'?recursive=1');let files=tree.tree.filter(x=>x.type==='blob'&&/\.html$/i.test(x.path)&&!/(^|\/)(node_modules|\.git)(\/|$)/.test(x.path)).map(x=>x.path);next.push({name:r.name,branch:r.default_branch,pages:r.has_pages,homepage,pageInfo,updated:r.updated_at,pushed:r.pushed_at,files,partial:!!tree.truncated});if(tree.truncated)errors.push(r.name+': partial tree')}catch(e){if(old.has(r.name))next.push(old.get(r.name));else if(e.status===409)next.push({name:r.name,branch:r.default_branch,pages:r.has_pages,updated:r.updated_at,pushed:r.pushed_at,files:[]});if(e.status!==409)errors.push(r.name+': '+e.message)}finally{done++;$('progress').value=done;$('status').textContent='Scanning '+done+' / '+all.length+' repositories…'}}))}cache={version:CACHE_VERSION,repos:next,time:Date.now()};store('cache',cache)}catch(e){errors.push(e.message)}finally{busy=false;$('refresh').disabled=false;$('progress').hidden=true;render()}}
+async function refresh(){
+ if(busy)return;busy=true;errors=[];$('refresh').disabled=true;$('progress').hidden=false;$('progress').removeAttribute('value');$('status').textContent='Discovering repositories…';
+ try{
+  let all=[];for(let page=1;;page++){const batch=await api('/users/'+OWNER+'/repos?per_page=100&type=owner&page='+page);all.push(...batch);if(batch.length<100)break}
+  all=all.filter(r=>!r.private&&!r.archived&&r.name!=='go');
+  const old=new Map(cache.repos.map(r=>[r.name,r])),next=[],eligible=all.filter(r=>r.has_pages||safeURL(r.homepage||'')&&hostKind(safeURL(r.homepage))==='Vercel'||[...Object.keys(DEFAULT_RULES),...Object.keys(prefs.overrides)].some(k=>k===r.name||k.startsWith(r.name+'/')));
+  let done=0,limited=false,failed=0;$('progress').max=eligible.length||1;
+  for(const r of eligible){
+   const prior=old.get(r.name),homepage=safeURL(r.homepage||''),base={name:r.name,branch:r.default_branch,pages:r.has_pages,homepage,updated:r.updated_at,pushed:r.pushed_at,pageInfo:prior?.pageInfo||null};
+   const forced=[...new Set([...Object.keys(DEFAULT_RULES),...Object.keys(prefs.overrides)].filter(k=>k.startsWith(r.name+'/')).map(k=>k.slice(r.name.length+1)).filter(p=>/\.html$/i.test(p)))];
+   let entry={...base,files:[...new Set([...(prior?.files||[]),...forced])],partial:true};
+   if(prior&&prior.pushed===r.pushed_at&&prior.branch===r.default_branch&&!prior.partial){entry={...prior,...base};}
+   else if(!limited){try{
+    const tree=await api('/repos/'+OWNER+'/'+encodeURIComponent(r.name)+'/git/trees/'+encodeURIComponent(r.default_branch)+'?recursive=1');
+    entry={...base,files:[...new Set([...tree.tree.filter(x=>x.type==='blob'&&/\.html$/i.test(x.path)&&!/(^|\/)(node_modules|\.git)(\/|$)/.test(x.path)).map(x=>x.path),...forced])],partial:!!tree.truncated};
+    if(tree.truncated)failed++;
+   }catch(e){failed++;if(e.status===403||e.status===429)limited=true;}}
+   else failed++;
+   next.push(entry);done++;$('progress').value=done;$('status').textContent='Scanning '+done+' / '+eligible.length+' hosted repositories…';
+  }
+  cache={version:CACHE_VERSION,repos:next,time:failed?(cache.time||0):Date.now()};seedMissing();store('cache',cache);
+  if(failed)errors.push(limited?'GitHub API limited: showing known site links and cached files. Full file discovery will resume when quota resets.':'Some file lists unavailable; showing known site links and cached files.');
+ }catch(e){errors.push('Refresh unavailable: '+e.message+'. Showing saved or built-in site links.')}
+ finally{busy=false;$('refresh').disabled=false;$('progress').hidden=true;render()}
+}
 async function loadPrivate(){
   const field=$('privateToken'),token=field.value.trim(),status=$('privateResult');
   if(!window.isSecureContext){status.textContent='Open GO over HTTPS or localhost first.';return}
