@@ -9,7 +9,7 @@
 const OWNER='sportomax1', API='https://api.github.com', $=id=>document.getElementById(id);
 function load(k,d){try{return JSON.parse(localStorage.getItem('go:'+k))??d}catch{return d}}
 function store(k,v){try{localStorage.setItem('go:'+k,JSON.stringify(v))}catch{}}
-const CACHE_VERSION=3;
+const CACHE_VERSION=4;
 let privateRepos=[],privateRequest=0;
 let cache=load('cache',{repos:[],time:0}),prefs={fav:[],hidden:[],recent:{},overrides:{},theme:'dark',list:false,...load('prefs',{})},busy=false,errors=[];
 function persist(){store('prefs',prefs)}
@@ -52,7 +52,7 @@ function destination(r,p){
     if(primary)return {kind:'Pages',url:pub.url,siteOnly:true};
   }
   if(primary&&r.homepage&&hostKind(r.homepage)==='Vercel')return {kind:'Vercel',url:r.homepage};
-  if(primary&&r.pages)return {kind:'Pages',url:pub?.url||('https://'+OWNER+'.github.io/'+(r.name===OWNER+'.github.io'?'':encodeURIComponent(r.name)+'/')),candidate:true};
+  if(primary&&r.pages)return {kind:'Pages',url:pub?.url||('https://'+OWNER+'.github.io/'+(r.name.toLowerCase()===OWNER.toLowerCase()+'.github.io'?'':encodeURIComponent(r.name)+'/')),candidate:!pub?.built};
   if(primary&&r.homepage)return {kind:hostKind(r.homepage),url:r.homepage,siteOnly:true};
   return {kind:'Local'};
 }
@@ -64,7 +64,7 @@ async function pagesInfo(r, prior, token){
     return {url:safeURL(d.html_url,true),branch:d.build_type==='legacy'?d.source?.branch:null,path:d.build_type==='legacy'?d.source?.path:null,built:d.status==='built',checkedAt:Date.now()};
   }catch{return null}
 }
-function isLaunch(d){return !!d.url&&!d.candidate&&(d.kind==='Pages'||d.kind==='Vercel')}
+function isLaunch(d){return !!d.url&&(d.kind==='Pages'||d.kind==='Vercel')}
 function visibleRepo(r){return entries(r).some(p=>isLaunch(destination(r,p)))}
 function parseRules(input){const o=Object.create(null);for(const line of input.split('\n')){if(!line.trim())continue;const i=line.indexOf('='),k=line.slice(0,i).trim(),v=line.slice(i+1).trim();if(i<1||!parseRule(v)||!/^[\w.-]+(?:\/[^\r\n=]+)?$/.test(k))throw new Error('Invalid rule: '+k);o[k]=v}return o}
 function label(p){let s=p.split('/');let n=s.pop();if(n.toLowerCase()==='index.html')n=s.pop()||'Home';return n.replace(/\.html$/i,'').replace(/[-_]/g,' ').replace(/\b\w/g,c=>c.toUpperCase())}
@@ -93,7 +93,7 @@ function render(){
   for(const p of files){
    const k=r.name+'/'+p,dest=destination(r,p),t=el('div',undefined,'tile'),info=el('div',undefined,'info'),a=link(title(r,p),dest.url);a.className='launch';a.title=dest.siteOnly?'Open deployed site':'Open application';
    if(!r.private)a.onclick=()=>{prefs.recent[k]=Date.now();persist()};
-   info.append(a,el('small',(dest.kind==='Pages'?'GitHub Pages':'Vercel')+(p==='@repo'||p==='index.html'?' · Main app':'')));
+   info.append(a,el('small',(dest.kind==='Pages'?'GitHub Pages':'Vercel')+(p==='@repo'||p==='index.html'?' · Main app':'')+(dest.candidate?' · URL unverified':'')));
    t.append(info);
    if(!r.private){const f=button(prefs.fav.includes(k)?'★':'☆',()=>{prefs.fav=toggle(prefs.fav,k);persist();render()},'mini '+(prefs.fav.includes(k)?'star':''));f.setAttribute('aria-label',prefs.fav.includes(k)?'Remove favorite':'Add favorite');t.append(f)}
    const m=el('details',undefined,'tile-menu'),ms=el('summary','•••'),actions=el('div');ms.setAttribute('aria-label','Application actions');actions.append(link('Source ↗',source(r,p)));
